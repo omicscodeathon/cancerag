@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from itertools import permutations
+from itertools import pairwise, permutations
 from pathlib import Path
 
 import pandas as pd
@@ -41,6 +41,40 @@ def ci95(values: pd.Series) -> tuple[float, float]:
         return float("nan"), float("nan")
     half = stats.t.ppf(0.975, n - 1) * v.std(ddof=1) / (n**0.5)
     return float(v.mean() - half), float(v.mean() + half)
+
+
+def unmeasured_cells(long: pd.DataFrame) -> list[str]:
+    """Reasons a per-fit frame cannot carry a comparison between selectors.
+
+    A fit that fell back to another estimator, failed outright, or came out
+    byte-identical to a different selector's fit on the same
+    ``(model, seed, fold)`` is not a measurement of the selector it is filed
+    under. Every script that compares selectors has to refuse on the same
+    grounds -- the ranking below, and the no-selection contrast in
+    ``selector_vs_no_selection.py`` -- so the grounds live here once rather
+    than being restated, and drifting, per caller.
+
+    Returns one sentence per problem; empty when the frame is clean.
+    """
+    problems: list[str] = []
+    bad = long[long.fallback_reason.notna()]
+    if len(bad):
+        problems.append(f"{len(bad)} of {len(long)} fits fell back "
+                        f"({sorted(set(bad.selector))}).")
+    if long.macro_f1.isna().any():
+        problems.append(f"{int(long.macro_f1.isna().sum())} fits are NaN.")
+    if "collides_with" in long.columns:
+        # An all-empty column round-trips through CSV as float64 NaN, so
+        # neither fillna("") nor astype(bool) is safe on it.
+        col = long["collides_with"]
+        coll = long[col.notna() & col.astype(str).str.strip().ne("")]
+        if len(coll):
+            problems.append(
+                f"{len(coll)} of {len(long)} fits are identical to another "
+                f"selector's fit on the same (model, seed, fold) "
+                f"({sorted(set(coll.selector))}); at least one of each pair is "
+                "not a measurement of its own selector.")
+    return problems
 
 
 def ranking(per_seed: pd.DataFrame) -> pd.DataFrame:
@@ -72,7 +106,7 @@ def contrasts(per_seed: pd.DataFrame) -> pd.DataFrame:
             lo, hi = ci95(d)
             rows.append({
                 "scope": scope, "selector_a": a, "selector_b": b,
-                "n_seeds": int(len(d)), "delta": float(d.mean()),
+                "n_seeds": len(d), "delta": float(d.mean()),
                 "delta_sd": float(d.std(ddof=1)) if len(d) > 1 else float("nan"),
                 "delta_ci95_lo": lo, "delta_ci95_hi": hi,
                 # A pair whose paired interval straddles zero is a pair this
@@ -103,28 +137,11 @@ def main(argv: list[str] | None = None) -> int:
     # A cell that fell back is not a measurement of the selector it is filed
     # under, so it must not reach a ranking.
     if args.long_csv is not None:
-        long = pd.read_csv(args.long_csv)
-        bad = long[long.fallback_reason.notna()]
-        if len(bad):
-            print(f"[error] {len(bad)} of {len(long)} fits fell back "
-                  f"({sorted(set(bad.selector))}); refusing to rank.", file=sys.stderr)
+        problems = unmeasured_cells(pd.read_csv(args.long_csv))
+        if problems:
+            for p in problems:
+                print(f"[error] {p} Refusing to rank.", file=sys.stderr)
             return 1
-        if long.macro_f1.isna().any():
-            print(f"[error] {int(long.macro_f1.isna().sum())} fits are NaN; "
-                  "refusing to rank.", file=sys.stderr)
-            return 1
-        if "collides_with" in long.columns:
-            # An all-empty column round-trips through CSV as float64 NaN, so
-            # neither fillna("") nor astype(bool) is safe on it.
-            col = long["collides_with"]
-            coll = long[col.notna() & col.astype(str).str.strip().ne("")]
-            if len(coll):
-                print(f"[error] {len(coll)} of {len(long)} fits are identical "
-                      f"to another selector's fit on the same (model, seed, "
-                      f"fold) ({sorted(set(coll.selector))}); at least one of "
-                      "each pair is not a measurement of its own selector. "
-                      "Refusing to rank.", file=sys.stderr)
-                return 1
 
     per_model = seeds.rename(columns={"model": "scope"})[
         ["scope", "selector", "seed", "macro_f1"]]
@@ -147,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     order = list(pool.selector)
     print("\nadjacent pairs in that order (paired per-seed difference):")
     cp = cont[cont.scope == "pooled"].set_index(["selector_a", "selector_b"])
-    for a, b in zip(order, order[1:]):
+    for a, b in pairwise(order):
         r = cp.loc[(a, b)]
         print(f"  {a} - {b} = {r.delta:+.4f}  95% CI "
               f"[{r.delta_ci95_lo:+.4f}, {r.delta_ci95_hi:+.4f}]  "
