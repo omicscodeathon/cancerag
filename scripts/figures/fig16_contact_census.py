@@ -159,14 +159,42 @@ def _panel_c(ax, census, facts):
 
 
 def _charged_ligands(art: Artefacts) -> str:
-    """Why neither ionic interaction type can fire: the ligands are neutral."""
+    """Why neither ionic interaction type can fire: the ligands are neutral.
+
+    Counted per InChIKey, not per standardised SMILES. The two denominators
+    differ by one: `AGTSSZRZBSNTGQ-ITZCFHCWSA-N` carries two standardised
+    SMILES that differ only in how an arginine side chain is drawn
+    (`CCCN=C(N)N` against `CCCNC(=N)N`), so counting SMILES reports 538
+    molecules where the rest of the paper -- Figure 1, the methods, the
+    attrition table -- reports 537. Neither form is charged, so the numerator
+    is unaffected; the denominator is what has to agree.
+
+    A key counts as charged if any of its forms is, which cannot under-count.
+
+    A molecule RDKit cannot parse is excluded, as it always was, but the
+    exclusion is now named in the fact itself. Zero fail today; if one ever
+    did, the silent version of this would report a denominator one short of
+    the paper's and nothing on the figure would say why.
+    """
     from rdkit import Chem, RDLogger
 
     RDLogger.DisableLog("rdApp.*")
-    smiles = art.csv(SOURCES[2]).canonical_smiles_std.dropna().unique()
-    mols = [m for m in (Chem.MolFromSmiles(s) for s in smiles) if m is not None]
-    charged = sum(any(a.GetFormalCharge() for a in m.GetAtoms()) for m in mols)
-    return f"{charged} of {len(mols)} curated ligands"
+    lig = art.csv(SOURCES[2]).dropna(subset=["inchikey", "canonical_smiles_std"])
+
+    charge: dict[str, bool] = {}
+    for smiles in lig.canonical_smiles_std.unique():
+        mol = Chem.MolFromSmiles(smiles)
+        if mol is not None:
+            charge[smiles] = any(a.GetFormalCharge() for a in mol.GetAtoms())
+
+    per_key: dict[str, bool] = {}
+    for key, smiles in zip(lig.inchikey, lig.canonical_smiles_std):
+        if smiles in charge:
+            per_key[key] = per_key.get(key, False) or charge[smiles]
+
+    unparseable = lig.inchikey.nunique() - len(per_key)
+    note = f" ({unparseable} unparseable)" if unparseable else ""
+    return f"{sum(per_key.values())} of {len(per_key)} curated ligands{note}"
 
 
 def build(art: Artefacts):
