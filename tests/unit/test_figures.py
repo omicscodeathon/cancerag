@@ -116,3 +116,31 @@ def test_figure_builds_from_artefacts(name, tmp_path):
     assert png.stat().st_size > 10_000
     assert pdf.read_bytes()[:4] == b"%PDF"
     assert rec["facts"], "a figure must report the key numbers it shows"
+
+
+def test_fig16_counts_charged_ligands_per_inchikey(tmp_path):
+    """HAL-6319. fig16 reported "15 of 538 curated ligands" because it counted
+    distinct standardised SMILES, while Figure 1, the methods and the attrition
+    table all report 537 molecules. One InChIKey
+    (`AGTSSZRZBSNTGQ-ITZCFHCWSA-N`) carries two standardised SMILES differing
+    only in how an arginine side chain is drawn, so the SMILES count splits one
+    peptide in two.
+
+    The molecule is the unit the paper uses, so the denominator is InChIKeys.
+    """
+    import pandas as pd
+
+    from scripts.figures import fig16_contact_census as fig16
+
+    src = tmp_path / "processed" / "regen_20261123"
+    src.mkdir(parents=True)
+    # Two rows are one molecule drawn two ways; the third is a charged molecule.
+    pd.DataFrame(
+        {
+            "inchikey": ["AAAAAAAAAAAAAA-A", "AAAAAAAAAAAAAA-A", "BBBBBBBBBBBBBB-B"],
+            "canonical_smiles_std": ["CCCN=C(N)N", "CCCNC(=N)N", "CC(=O)[O-]"],
+        }
+    ).to_csv(src / "unified_ligands.csv", index=False)
+
+    art = Artefacts(data_dir=tmp_path)
+    assert fig16._charged_ligands(art) == "1 of 2 curated ligands"
