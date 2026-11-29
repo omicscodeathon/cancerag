@@ -13,6 +13,7 @@ Covers:
 
 from __future__ import annotations
 
+import inspect
 import os
 from pathlib import Path
 
@@ -124,6 +125,18 @@ class TestStabilitySelection:
         assert (freq == 0.0).all()
 
 
+def _default_arg(name: str) -> Path:
+    """A declared default of `stale_selector_ablation_artefacts`, as a Path.
+
+    Read from the signature rather than restated, so a test cannot keep
+    guarding a directory the production code has moved away from (HAL-6322).
+    """
+    default = inspect.signature(
+        stale_selector_ablation_artefacts
+    ).parameters[name].default
+    return Path(default)
+
+
 @pytest.mark.unit
 class TestSelectorAblationFreshness:
     """The ablation artefact must not outlive the matrix it describes.
@@ -189,9 +202,17 @@ class TestSelectorAblationFreshness:
         ) == []
 
     def test_repository_artefacts_are_not_stale(self):
-        """Guards the real artefact when the gitignored data is present."""
-        dataset = Path("data/processed/ml_ready_dataset.parquet")
-        out = Path("data/processed/ml_models/selector_ablation")
+        """Guards the real artefact when the gitignored data is present.
+
+        HAL-6322. This resolves the directory from the function's own default
+        instead of restating it. When the sweep's output moved to
+        `selector_ablation_shuffled/`, the default moved with it and this test
+        did not, so the one check that looks at real artefacts was watching the
+        superseded directory while the figures read the new one -- the very
+        failure the guard exists to prevent, one directory to the left.
+        """
+        dataset = _default_arg("dataset_path")
+        out = _default_arg("output_dir")
         if not dataset.exists() or not any(
             (out / n).exists() for n in SELECTOR_ABLATION_ARTEFACTS
         ):
@@ -202,4 +223,20 @@ class TestSelectorAblationFreshness:
         assert stale == [], (
             f"selector-ablation artefacts predate {dataset}: {stale}. "
             "Re-run cancerag.ml.feature_selection.run_selector_ablation."
+        )
+
+    def test_the_guard_covers_the_directory_the_figure_actually_reads(self):
+        """HAL-6322. Moving the sweep's output without moving the guard leaves
+        the freshness check pointed at a directory nothing cites any more, and
+        nothing fails. Tie the two together: every source Figure 10 declares
+        must sit under the directory the guard watches.
+        """
+        from scripts.figures import fig10_selector_ablation as fig10
+
+        guarded = _default_arg("output_dir")
+        off = [s for s in fig10.SOURCES if not (Path("data") / s).is_relative_to(guarded)]
+        assert off == [], (
+            f"fig10 reads {off}, outside the guarded directory {guarded}. "
+            "stale_selector_ablation_artefacts cannot see those, so a stale "
+            "sweep would reach the manuscript unflagged (the HAL-3613 class)."
         )
