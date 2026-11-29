@@ -144,3 +144,25 @@ def test_fig16_counts_charged_ligands_per_inchikey(tmp_path):
 
     art = Artefacts(data_dir=tmp_path)
     assert fig16._charged_ligands(art) == "1 of 2 curated ligands"
+
+
+def test_fig16_names_ligands_it_could_not_parse(tmp_path):
+    """A molecule RDKit cannot read is excluded from the denominator. That is
+    the right behaviour and the wrong silence: the fact would read one short
+    of the count the rest of the paper gives, with nothing saying why.
+    """
+    import pandas as pd
+
+    from scripts.figures import fig16_contact_census as fig16
+
+    src = tmp_path / "processed" / "regen_20261123"
+    src.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "inchikey": ["AAAAAAAAAAAAAA-A", "BBBBBBBBBBBBBB-B"],
+            "canonical_smiles_std": ["CC(=O)[O-]", "this is not a molecule"],
+        }
+    ).to_csv(src / "unified_ligands.csv", index=False)
+
+    art = Artefacts(data_dir=tmp_path)
+    assert fig16._charged_ligands(art) == "1 of 1 curated ligands (1 unparseable)"

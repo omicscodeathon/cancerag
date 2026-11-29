@@ -170,6 +170,11 @@ def _charged_ligands(art: Artefacts) -> str:
     is unaffected; the denominator is what has to agree.
 
     A key counts as charged if any of its forms is, which cannot under-count.
+
+    A molecule RDKit cannot parse is excluded, as it always was, but the
+    exclusion is now named in the fact itself. Zero fail today; if one ever
+    did, the silent version of this would report a denominator one short of
+    the paper's and nothing on the figure would say why.
     """
     from rdkit import Chem, RDLogger
 
@@ -187,7 +192,9 @@ def _charged_ligands(art: Artefacts) -> str:
         if smiles in charge:
             per_key[key] = per_key.get(key, False) or charge[smiles]
 
-    return f"{sum(per_key.values())} of {len(per_key)} curated ligands"
+    unparseable = lig.inchikey.nunique() - len(per_key)
+    note = f" ({unparseable} unparseable)" if unparseable else ""
+    return f"{sum(per_key.values())} of {len(per_key)} curated ligands{note}"
 
 
 def build(art: Artefacts):
